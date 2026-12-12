@@ -1,0 +1,257 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  DRIVER
+  WORKSHOP
+  FIELD_OPS
+  SUPER_ADMIN
+}
+
+enum WorkshopStatus {
+  ACTIVE
+  SUSPENDED
+  BLACKLISTED
+}
+
+enum OrderStatus {
+  APPLIED
+  KYC_VERIFIED
+  APPROVED_ESCROW_LOCKED
+  IN_CONVERSION
+  AWAITING_DRIVER_CONFIRMATION
+  DUAL_CONFIRMED
+  ACTIVE_REPAYMENT
+  ARREARS
+  IMMOBILIZED
+  COMPLETED
+  CANCELLED
+}
+
+enum EscrowStatus {
+  NONE
+  LOCKED
+  RELEASED
+  FROZEN
+}
+
+enum RepaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  WAIVED
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  phone        String   @unique
+  passwordHash String
+  fullName     String
+  role         UserRole
+  workshopId   String?
+  workshop     Workshop? @relation(fields: [workshopId], references: [id])
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  driverProfile   DriverProfile?
+  driverOrders    ConversionOrder[] @relation("DriverOrders")
+  assignedOrders  ConversionOrder[] @relation("FieldOpsOrders")
+  fieldOpsLogs    FieldOpsLog[]
+  workshopAudits  WorkshopAudit[]
+  transitionLogs  StateTransitionLog[]
+}
+
+model DriverProfile {
+  id                      String   @id @default(cuid())
+  userId                  String   @unique
+  user                    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bvn                     String
+  nin                     String
+  driversLicenseNo        String
+  plateNumber             String
+  vinChassis              String
+  vehicleMakeModel        String
+  vehicleYear             Int
+  proofOfOwnershipRef     String
+  guarantorName           String
+  guarantorPhone          String
+  guarantorEmployer       String
+  guarantorIncomeNgn      Int
+  guarantorRelationship   String
+  guarantorPhotoUrl       String?
+  homeVerificationPhotoUrl String?
+  screenRecordingRef      String?
+  monoAccountId           String?
+  monoAvgMonthlyInflowNgn Int?
+  monoBoltIndriveDetected Boolean  @default(false)
+  dojahVerified           Boolean  @default(false)
+  dojahNameMatchScore     Float?
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+}
+
+model Workshop {
+  id              String         @id @default(cuid())
+  name            String
+  address         String
+  city            String
+  state           String
+  latitude        Float
+  longitude       Float
+  phone           String
+  email           String
+  rating          Float          @default(4.5)
+  totalJobs       Int            @default(0)
+  status          WorkshopStatus @default(ACTIVE)
+  blacklistReason String?
+  nextAuditDate   DateTime
+  lastAuditDate   DateTime?
+  lastAuditScore  Float?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  users   User[]
+  orders  ConversionOrder[]
+  audits  WorkshopAudit[]
+}
+
+model OemSerialWhitelist {
+  id           String   @id @default(cuid())
+  serialNumber String   @unique
+  kitType      String   // "KIT" | "CYLINDER"
+  manufacturer String
+  sonCertRef   String
+  naddcRef     String
+  isUsed       Boolean  @default(false)
+  usedOrderId  String?
+  createdAt    DateTime @default(now())
+}
+
+model ConversionOrder {
+  id                         String       @id @default(cuid())
+  orderCode                  String       @unique
+  driverId                   String
+  driver                     User         @relation("DriverOrders", fields: [driverId], references: [id])
+  workshopId                 String?
+  workshop                   Workshop?    @relation(fields: [workshopId], references: [id])
+  fieldOpsId                 String?
+  fieldOps                   User?        @relation("FieldOpsOrders", fields: [fieldOpsId], references: [id])
+  status                     OrderStatus  @default(APPLIED)
+
+  // Financing & Offer
+  financedAmountNgn          Int
+  depositNgn                 Int
+  tenureMonths               Int
+  totalWeeks                 Int
+  weeklyPaymentNgn           Int
+  totalPayableNgn            Int
+  estimatedWeeklySavingsNgn  Int
+
+  // Agreement & Paystack Mandate
+  agreementType              String       @default("HIRE_PURCHASE") // HIRE_PURCHASE | MURABAHA
+  agreementSignature         String?
+  agreementSignedAt          DateTime?
+  paystackMandateCode        String?
+  paystackAuthCode           String?
+  depositPaidAt              DateTime?
+
+  // Escrow & 24h / 72h SLAs
+  escrowAmountNgn            Int          @default(0)
+  escrowStatus               EscrowStatus @default(NONE)
+  escrowLockedAt             DateTime?
+  escrowReleasedAt           DateTime?
+  sla24hDeadline             DateTime?
+  sla72hDeadline             DateTime?
+
+  // Booking & Workshop Verification Gate
+  jobToken                   String?      @unique
+  pickupOtp                  String?
+  prePhotos                  Json?        // [{ url, lat, lng, capturedAt }]
+  postPhotos                 Json?        // [{ url, lat, lng, capturedAt }]
+  verifiedVin                String?
+  kitSerialNumber            String?
+  cylinderSerialNumber       String?
+  gpsTrackerId               String?
+  gpsInitialPingAt           DateTime?
+  gpsLastPingAt              DateTime?
+  gpsImmobilized             Boolean      @default(false)
+
+  // Repayment & Priority Pass
+  weeksPaid                  Int          @default(0)
+  missedWeeks                Int          @default(0)
+  daysPastDue                Int          @default(0)
+  repaymentStartDate         DateTime?
+  nextDebitDate              DateTime?
+  priorityPassCode           String?      @unique
+  lienReleaseCertCode        String?      @unique
+
+  createdAt                  DateTime     @default(now())
+  updatedAt                  DateTime     @updatedAt
+
+  repayments     RepaymentSchedule[]
+  fieldOpsLogs   FieldOpsLog[]
+  transitionLogs StateTransitionLog[]
+}
+
+model RepaymentSchedule {
+  id            String          @id @default(cuid())
+  orderId       String
+  order         ConversionOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  weekNumber    Int
+  dueDate       DateTime
+  amountNgn     Int
+  status        RepaymentStatus @default(PENDING)
+  paystackRef   String?
+  paidAt        DateTime?
+  failureReason String?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  @@unique([orderId, weekNumber])
+}
+
+model WorkshopAudit {
+  id                       String   @id @default(cuid())
+  workshopId               String
+  workshop                 Workshop @relation(fields: [workshopId], references: [id], onDelete: Cascade)
+  auditorId                String
+  auditor                  User     @relation(fields: [auditorId], references: [id])
+  auditDate                DateTime @default(now())
+  score                    Float
+  findings                 String
+  passed                   Boolean
+  regulatoryReportExported Boolean  @default(false)
+  createdAt                DateTime @default(now())
+}
+
+model FieldOpsLog {
+  id         String          @id @default(cuid())
+  orderId    String
+  order      ConversionOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  agentId    String
+  agent      User            @relation(fields: [agentId], references: [id])
+  actionType String          // HOME_VERIFICATION | SLA_CHECK | ARREARS_FOLLOWUP
+  notes      String
+  photoUrl   String?
+  createdAt  DateTime        @default(now())
+}
+
+model StateTransitionLog {
+  id        String          @id @default(cuid())
+  orderId   String
+  order     ConversionOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  fromState String
+  toState   String
+  actorId   String?
+  actor     User?           @relation(fields: [actorId], references: [id])
+  actorRole String
+  metadata  Json?
+  createdAt DateTime        @default(now())
+}
