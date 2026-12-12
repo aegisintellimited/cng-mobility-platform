@@ -1,6 +1,7 @@
 export interface MonoInflowScanResult {
   accountId: string;
   avgMonthlyInflowNgn: number;
+  tenureMonths: number;
   boltIndriveDetected: boolean;
   sixMonthTotalNgn: number;
   eligible: boolean;
@@ -31,6 +32,7 @@ export async function scanBankInflowsWithMono(
     return {
       accountId: monoCodeOrAccountId,
       avgMonthlyInflowNgn: avg,
+      tenureMonths: 6,
       boltIndriveDetected: avg >= 250_000,
       sixMonthTotalNgn: avg * 6,
       eligible: avg >= 250_000,
@@ -39,21 +41,27 @@ export async function scanBankInflowsWithMono(
   }
 
   // Sandbox deterministic adapter:
-  // Passing "low_income" simulates an ineligible driver
-  if (monoCodeOrAccountId.toLowerCase().includes("low_income")) {
+  // Passing "low_income" or "new_driver" simulates an ineligible driver
+  if (
+    monoCodeOrAccountId.toLowerCase().includes("low_income") ||
+    monoCodeOrAccountId.toLowerCase().includes("new_driver")
+  ) {
+    const isNew = monoCodeOrAccountId.toLowerCase().includes("new_driver");
     return {
       accountId: monoCodeOrAccountId,
-      avgMonthlyInflowNgn: 140_000,
-      boltIndriveDetected: false,
-      sixMonthTotalNgn: 840_000,
+      avgMonthlyInflowNgn: isNew ? 400_000 : 140_000,
+      tenureMonths: isNew ? 3 : 6,
+      boltIndriveDetected: isNew,
+      sixMonthTotalNgn: isNew ? 1_200_000 : 840_000,
       eligible: false,
-      providerRef: `mono_sbx_low_${Date.now()}`,
+      providerRef: `mono_sbx_fail_${Date.now()}`,
     };
   }
 
   return {
     accountId: monoCodeOrAccountId || `mono_acct_${Date.now()}`,
     avgMonthlyInflowNgn: 520_000,
+    tenureMonths: 8,
     boltIndriveDetected: true,
     sixMonthTotalNgn: 3_120_000,
     eligible: true,

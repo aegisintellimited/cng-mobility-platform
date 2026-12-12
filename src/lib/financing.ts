@@ -57,3 +57,45 @@ export function formatNgn(amount: number): string {
     maximumFractionDigits: 0,
   }).format(amount);
 }
+
+export interface EarlySettlementQuote {
+  remainingInstallments: number;
+  grossRemainingNgn: number;
+  unearnedMarkupNgn: number;
+  rebatePct: number;
+  rebateAmountNgn: number;
+  netPayoffNgn: number;
+  earlyPenaltyNgn: number;
+}
+
+export function calculateEarlySettlementQuote(params: {
+  financedAmountNgn: number;
+  totalPayableNgn: number;
+  totalWeeks: number;
+  weeklyPaymentNgn: number;
+  weeksPaid: number;
+  rebatePct?: number;
+}): EarlySettlementQuote {
+  const remainingInstallments = Math.max(0, params.totalWeeks - params.weeksPaid);
+  const grossRemainingNgn = Math.max(
+    0,
+    params.totalPayableNgn - params.weeksPaid * params.weeklyPaymentNgn
+  );
+  const totalMarkupNgn = Math.max(0, params.totalPayableNgn - params.financedAmountNgn);
+  const remainingFraction =
+    params.totalWeeks > 0 ? remainingInstallments / params.totalWeeks : 0;
+  const unearnedMarkupNgn = Math.round(totalMarkupNgn * remainingFraction);
+  const clampedRebatePct = Math.min(Math.max(params.rebatePct ?? 75, 50), 100);
+  const rebateAmountNgn = Math.round((unearnedMarkupNgn * clampedRebatePct) / 100);
+  const netPayoffNgn = Math.max(0, grossRemainingNgn - rebateAmountNgn);
+
+  return {
+    remainingInstallments,
+    grossRemainingNgn,
+    unearnedMarkupNgn,
+    rebatePct: clampedRebatePct,
+    rebateAmountNgn,
+    netPayoffNgn,
+    earlyPenaltyNgn: 0,
+  };
+}

@@ -17,6 +17,10 @@ import { formatNgn } from "@/lib/financing";
 
 interface AdminOverview {
   role: "SUPER_ADMIN" | "FIELD_OPS";
+  config: {
+    milestone1Pct: number;
+    earlySettlementRebatePct: number;
+  };
   kpis: {
     totalOrders: number;
     activeLoans: number;
@@ -88,6 +92,10 @@ export default function AdminDashboardPage() {
     naddcRef: "NADDC-CNG-2026",
   });
 
+  // Treasury milestone & rebate config
+  const [milestone1Pct, setMilestone1Pct] = useState(60);
+  const [rebatePct, setRebatePct] = useState(75);
+
   const loadData = useCallback(async () => {
     const meRes = await fetch("/api/auth/me");
     if (meRes.ok) {
@@ -98,6 +106,10 @@ export default function AdminDashboardPage() {
     if (res.ok) {
       const json = (await res.json()) as AdminOverview;
       setData(json);
+      if (json.config) {
+        setMilestone1Pct(json.config.milestone1Pct);
+        setRebatePct(json.config.earlySettlementRebatePct);
+      }
       if (json.orders.length > 0 && !fieldLog.orderId) {
         setFieldLog((f) => ({ ...f, orderId: json.orders[0].id }));
       }
@@ -110,7 +122,29 @@ export default function AdminDashboardPage() {
 
   const isSuperAdmin = data?.role === "SUPER_ADMIN";
 
-  async function handleEscrow(orderId: string, action: "RELEASE" | "FREEZE") {
+  async function handleSaveConfig(e: React.FormEvent) {
+    e.preventDefault();
+    const res = await fetch("/api/admin/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        milestone1Pct,
+        earlySettlementRebatePct: rebatePct,
+      }),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      setMessage({ type: "err", text: json.error });
+      return;
+    }
+    setMessage({
+      type: "ok",
+      text: `Treasury policy saved: ${milestone1Pct}%/${100 - milestone1Pct}% split, ${rebatePct}% early rebate.`,
+    });
+    await loadData();
+  }
+
+  async function handleEscrow(orderId: string, action: "RELEASE" | "FREEZE" | "REFUND_24H") {
     const res = await fetch("/api/admin/escrow", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -382,6 +416,12 @@ export default function AdminDashboardPage() {
                           >
                             <Unlock className="h-3 w-3" /> Release
                           </button>
+                          <button
+                            onClick={() => handleEscrow(o.id, "REFUND_24H")}
+                            className="inline-flex items-center gap-1 rounded-lg bg-amber-100 px-2 py-1 text-[10px] font-bold text-amber-900 hover:bg-amber-200"
+                          >
+                            24h Refund
+                          </button>
                           {o.gpsTrackerId && (
                             <button
                               onClick={() =>
@@ -409,6 +449,54 @@ export default function AdminDashboardPage() {
             </table>
           </div>
         </div>
+
+        {/* Super Admin Treasury Policy Config */}
+        {isSuperAdmin && (
+          <form
+            onSubmit={handleSaveConfig}
+            className="no-print rounded-3xl bg-white p-5 shadow-sm"
+          >
+            <h2 className="text-sm font-extrabold text-slate-900">
+              Treasury Payout Split &amp; Early Settlement Rebate Policy
+            </h2>
+            <div className="mt-3 grid gap-3 sm:grid-cols-3 text-xs">
+              <div>
+                <label className="font-semibold text-slate-700">
+                  Upfront Bay Check-In Milestone 1 (%) [50–70%]
+                </label>
+                <input
+                  type="number"
+                  min={50}
+                  max={70}
+                  value={milestone1Pct}
+                  onChange={(e) => setMilestone1Pct(Number(e.target.value))}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-bold"
+                />
+              </div>
+              <div>
+                <label className="font-semibold text-slate-700">
+                  Early Settlement Unearned Markup Rebate (%) [50–100%]
+                </label>
+                <input
+                  type="number"
+                  min={50}
+                  max={100}
+                  value={rebatePct}
+                  onChange={(e) => setRebatePct(Number(e.target.value))}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-bold"
+                />
+              </div>
+              <div className="flex items-end">
+                <button
+                  type="submit"
+                  className="w-full rounded-xl bg-emerald-700 py-2 font-bold text-white hover:bg-emerald-800"
+                >
+                  Save Treasury Policy
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
 
         {/* Field Operations Log Form (Both Field Ops & Super Admin) */}
         <form

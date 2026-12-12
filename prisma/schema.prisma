@@ -21,9 +21,11 @@ enum WorkshopStatus {
 }
 
 enum OrderStatus {
-  APPLIED
-  KYC_VERIFIED
-  APPROVED_ESCROW_LOCKED
+  PRE_SCREENING
+  PRE_APPROVED
+  DEPOSIT_ESCROWED_BOOKED
+  REFUNDED_24H
+  BAY_CHECKED_IN
   IN_CONVERSION
   AWAITING_DRIVER_CONFIRMATION
   DUAL_CONFIRMED
@@ -37,8 +39,10 @@ enum OrderStatus {
 enum EscrowStatus {
   NONE
   LOCKED
+  MILESTONE_1_RELEASED
   RELEASED
   FROZEN
+  REFUNDED
 }
 
 enum RepaymentStatus {
@@ -46,6 +50,13 @@ enum RepaymentStatus {
   PAID
   FAILED
   WAIVED
+}
+
+model PlatformConfig {
+  id                       String   @id @default("default")
+  milestone1Pct            Int      @default(60) // 50-70% upfront at BAY_CHECKED_IN
+  earlySettlementRebatePct Int      @default(75) // 50-100% rebate on unearned markup
+  updatedAt                DateTime @updatedAt
 }
 
 model User {
@@ -69,53 +80,55 @@ model User {
 }
 
 model DriverProfile {
-  id                      String   @id @default(cuid())
-  userId                  String   @unique
-  user                    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  bvn                     String
-  nin                     String
-  driversLicenseNo        String
-  plateNumber             String
-  vinChassis              String
-  vehicleMakeModel        String
-  vehicleYear             Int
-  proofOfOwnershipRef     String
-  guarantorName           String
-  guarantorPhone          String
-  guarantorEmployer       String
-  guarantorIncomeNgn      Int
-  guarantorRelationship   String
-  guarantorPhotoUrl       String?
+  id                       String   @id @default(cuid())
+  userId                   String   @unique
+  user                     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bvn                      String
+  nin                      String
+  driversLicenseNo         String
+  plateNumber              String
+  vinChassis               String
+  vehicleMakeModel         String
+  vehicleYear              Int
+  proofOfOwnershipRef      String
+  guarantorName            String
+  guarantorPhone           String
+  guarantorEmployer        String
+  guarantorIncomeNgn       Int
+  guarantorRelationship    String
+  guarantorPhotoUrl        String?
   homeVerificationPhotoUrl String?
-  screenRecordingRef      String?
-  monoAccountId           String?
-  monoAvgMonthlyInflowNgn Int?
-  monoBoltIndriveDetected Boolean  @default(false)
-  dojahVerified           Boolean  @default(false)
-  dojahNameMatchScore     Float?
-  createdAt               DateTime @default(now())
-  updatedAt               DateTime @updatedAt
+  screenRecordingRef       String?
+  monoAccountId            String?
+  monoAvgMonthlyInflowNgn  Int?
+  monoTenureMonths         Int      @default(6)
+  monoBoltIndriveDetected  Boolean  @default(false)
+  dojahVerified            Boolean  @default(false)
+  dojahNameMatchScore      Float?
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
 }
 
 model Workshop {
-  id              String         @id @default(cuid())
-  name            String
-  address         String
-  city            String
-  state           String
-  latitude        Float
-  longitude       Float
-  phone           String
-  email           String
-  rating          Float          @default(4.5)
-  totalJobs       Int            @default(0)
-  status          WorkshopStatus @default(ACTIVE)
-  blacklistReason String?
-  nextAuditDate   DateTime
-  lastAuditDate   DateTime?
-  lastAuditScore  Float?
-  createdAt       DateTime       @default(now())
-  updatedAt       DateTime       @updatedAt
+  id               String         @id @default(cuid())
+  name             String
+  address          String
+  city             String
+  state            String
+  latitude         Float
+  longitude        Float
+  phone            String
+  email            String
+  rating           Float          @default(4.5)
+  totalJobs        Int            @default(0)
+  dailyBayCapacity Int            @default(4)
+  status           WorkshopStatus @default(ACTIVE)
+  blacklistReason  String?
+  nextAuditDate    DateTime
+  lastAuditDate    DateTime?
+  lastAuditScore   Float?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
 
   users   User[]
   orders  ConversionOrder[]
@@ -143,7 +156,7 @@ model ConversionOrder {
   workshop                   Workshop?    @relation(fields: [workshopId], references: [id])
   fieldOpsId                 String?
   fieldOps                   User?        @relation("FieldOpsOrders", fields: [fieldOpsId], references: [id])
-  status                     OrderStatus  @default(APPLIED)
+  status                     OrderStatus  @default(PRE_SCREENING)
 
   // Financing & Offer
   financedAmountNgn          Int
@@ -154,25 +167,36 @@ model ConversionOrder {
   totalPayableNgn            Int
   estimatedWeeklySavingsNgn  Int
 
-  // Agreement & Paystack Mandate
+  // Agreement & Paystack Mandate / Deposit Escrow
   agreementType              String       @default("HIRE_PURCHASE") // HIRE_PURCHASE | MURABAHA
   agreementSignature         String?
   agreementSignedAt          DateTime?
+  depositMethod              String       @default("ESCROW_VIRTUAL_ACCOUNT") // ESCROW_VIRTUAL_ACCOUNT | PAY_AT_BAY_QR
+  escrowVirtualAccount       String?
   paystackMandateCode        String?
   paystackAuthCode           String?
   depositPaidAt              DateTime?
+  refundedAt                 DateTime?
 
-  // Escrow & 24h / 72h SLAs
+  // Escrow Milestones & 24h / 72h SLAs
   escrowAmountNgn            Int          @default(0)
   escrowStatus               EscrowStatus @default(NONE)
   escrowLockedAt             DateTime?
+  milestone1Pct              Int          @default(60)
+  milestone1ReleasedNgn      Int          @default(0)
+  milestone1ReleasedAt       DateTime?
+  milestone2ReleasedNgn      Int          @default(0)
+  milestone2ReleasedAt       DateTime?
   escrowReleasedAt           DateTime?
   sla24hDeadline             DateTime?
   sla72hDeadline             DateTime?
+  bookedDate                 DateTime?
 
-  // Booking & Workshop Verification Gate
+  // Booking, Bay Check-In & Workshop Verification Gate
   jobToken                   String?      @unique
   pickupOtp                  String?
+  mechanicalPreCheckPassed   Boolean?
+  mechanicalPreCheckNotes    String?
   prePhotos                  Json?        // [{ url, lat, lng, capturedAt }]
   postPhotos                 Json?        // [{ url, lat, lng, capturedAt }]
   verifiedVin                String?
@@ -183,12 +207,14 @@ model ConversionOrder {
   gpsLastPingAt              DateTime?
   gpsImmobilized             Boolean      @default(false)
 
-  // Repayment & Priority Pass
+  // Repayment, Early Settlement & Priority Pass
   weeksPaid                  Int          @default(0)
   missedWeeks                Int          @default(0)
   daysPastDue                Int          @default(0)
   repaymentStartDate         DateTime?
   nextDebitDate              DateTime?
+  earlySettledAt             DateTime?
+  earlyRebateNgn             Int          @default(0)
   priorityPassCode           String?      @unique
   lienReleaseCertCode        String?      @unique
 

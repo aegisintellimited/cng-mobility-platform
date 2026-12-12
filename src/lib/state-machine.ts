@@ -4,9 +4,11 @@ import { sendSmsAndEmail } from "./adapters/notifications";
 import { verifyGpsTrackerPing } from "./adapters/gps";
 
 const ALLOWED_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
-  APPLIED: ["KYC_VERIFIED", "CANCELLED"],
-  KYC_VERIFIED: ["APPROVED_ESCROW_LOCKED", "CANCELLED"],
-  APPROVED_ESCROW_LOCKED: ["IN_CONVERSION", "CANCELLED"],
+  PRE_SCREENING: ["PRE_APPROVED", "CANCELLED"],
+  PRE_APPROVED: ["DEPOSIT_ESCROWED_BOOKED", "CANCELLED"],
+  DEPOSIT_ESCROWED_BOOKED: ["BAY_CHECKED_IN", "REFUNDED_24H", "CANCELLED"],
+  REFUNDED_24H: [],
+  BAY_CHECKED_IN: ["IN_CONVERSION", "REFUNDED_24H"],
   IN_CONVERSION: ["AWAITING_DRIVER_CONFIRMATION"],
   AWAITING_DRIVER_CONFIRMATION: ["DUAL_CONFIRMED"],
   DUAL_CONFIRMED: ["ACTIVE_REPAYMENT"],
@@ -42,34 +44,41 @@ export async function logTransition(params: {
 }
 
 /**
- * Step 2: Lock escrow, auto-assign nearest top-rated (4.2★+) active workshop,
- * set 24h & 72h SLAs, and notify driver + workshop.
+ * Step 2: Deposit Paid into Escrow Virtual Account (or Pay-at-Bay QR selected)
+ * + Paystack Mandate active -> auto-book available 4.2★+ workshop bay -> send Job QR.
  */
-export async function lockEscrowAndAssignWorkshop(params: {
+export async function lockDepositAndBookWorkshopBay(params: {
   orderId: string;
   actorId: string;
   actorRole: UserRole;
+  depositMethod: "ESCROW_VIRTUAL_ACCOUNT" | "PAY_AT_BAY_QR";
   mandateCode: string;
   authCode: string;
+  bookedDate?: Date;
 }) {
   const order = await prisma.conversionOrder.findUnique({
     where: { id: params.orderId },
     include: { driver: true },
   });
   if (!order) throw new Error("Order not found");
-  if (!canTransition(order.status, "APPROVED_ESCROW_LOCKED")) {
+  if (!canTransition(order.status, "DEPOSIT_ESCROWED_BOOKED")) {
     throw new Error(
-      `Invalid transition from ${order.status} to APPROVED_ESCROW_LOCKED`
+      `Invalid transition from ${order.status} to DEPOSIT_ESCROWED_BOOKED`
     );
   }
   if (!order.agreementSignedAt) {
     throw new Error("Hire-Purchase / Murabaha agreement must be signed first");
   }
 
-  // Prioritize active workshops with rating >= 4.2
+  const config = await prisma.platformConfig.findUnique({
+    where: { id: "default" },
+  });
+  const milestone1Pct = config?.milestone1Pct ?? 60;
+
+  // Prioritize active workshops with rating >= 4.2 and available bay capacity
   const workshop =
     (await prisma.workshop.findFirst({
-      where: { status: "ACTIVE", rating: { gte: 4.2 } },
+      where: { status: "ACTIVE", rating: { gte: 4.2 }, dailyBayCapacity: { gte: 1 } },
       orderBy: [{ rating: "desc" }, { totalJobs: "asc" }],
     })) ||
     (await prisma.workshop.findFirst({
@@ -78,28 +87,37 @@ export async function lockEscrowAndAssignWorkshop(params: {
     }));
 
   if (!workshop) {
-    throw new Error("No active approved workshop available for assignment");
+    throw new Error("No active approved workshop available for booking");
   }
 
   const now = new Date();
   const sla24h = new Date(now.getTime() + 24 * 60 * 60 * 1000);
   const sla72h = new Date(now.getTime() + 72 * 60 * 60 * 1000);
+  const bookedDate = params.bookedDate || new Date(now.getTime() + 18 * 60 * 60 * 1000);
   const jobToken = `JOB-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
   const pickupOtp = String(Math.floor(100000 + Math.random() * 900000));
+  const escrowVirtualAccount =
+    params.depositMethod === "ESCROW_VIRTUAL_ACCOUNT"
+      ? `998${Math.floor(1000000 + Math.random() * 9000000)} (Paystack-Titan Escrow)`
+      : `PAY-AT-BAY-QR-${jobToken}`;
 
   const updated = await prisma.conversionOrder.update({
     where: { id: order.id },
     data: {
-      status: "APPROVED_ESCROW_LOCKED",
+      status: "DEPOSIT_ESCROWED_BOOKED",
       workshopId: workshop.id,
+      depositMethod: params.depositMethod,
+      escrowVirtualAccount,
       paystackMandateCode: params.mandateCode,
       paystackAuthCode: params.authCode,
-      depositPaidAt: now,
+      depositPaidAt: params.depositMethod === "ESCROW_VIRTUAL_ACCOUNT" ? now : null,
       escrowAmountNgn: order.financedAmountNgn,
       escrowStatus: "LOCKED",
       escrowLockedAt: now,
+      milestone1Pct,
       sla24hDeadline: sla24h,
       sla72hDeadline: sla72h,
+      bookedDate,
       jobToken,
       pickupOtp,
     },
@@ -109,25 +127,120 @@ export async function lockEscrowAndAssignWorkshop(params: {
   await logTransition({
     orderId: order.id,
     fromState: order.status,
-    toState: "APPROVED_ESCROW_LOCKED",
+    toState: "DEPOSIT_ESCROWED_BOOKED",
     actorId: params.actorId,
     actorRole: params.actorRole,
-    metadata: { workshopId: workshop.id, jobToken },
+    metadata: {
+      workshopId: workshop.id,
+      jobToken,
+      depositMethod: params.depositMethod,
+      milestone1Pct,
+    },
   });
 
   await sendSmsAndEmail({
     toPhone: order.driver.phone,
     toEmail: order.driver.email,
-    subject: `CNG Booking Confirmed: ${jobToken}`,
-    message: `Your escrow of ₦${order.financedAmountNgn.toLocaleString()} is locked. Drop off your vehicle at ${workshop.name} (${workshop.address}). Job Token: ${jobToken}. Pickup OTP: ${pickupOtp}.`,
+    subject: `CNG Bay Booked: ${jobToken}`,
+    message: `Escrow locked (${escrowVirtualAccount}). Bay booked at ${workshop.name} (${workshop.address}) for ${bookedDate.toDateString()}. Present Job Check-In QR (${jobToken}). Pickup OTP: ${pickupOtp}.`,
   });
 
   return updated;
 }
 
 /**
- * Step 3 -> 4: Dual confirmation by Driver (Pickup OTP) + system validation of
- * SON/NADDC serials & live GPS heartbeat -> Release Escrow -> Start Day 0 Repayment.
+ * Step 3: Workshop scans Driver Job QR + logs mechanical/compression pre-check.
+ * - If PASS: BAY_CHECKED_IN -> releases 50%-70% Milestone 1 upfront payout to workshop.
+ * - If FAIL: REFUNDED_24H -> triggers automated 24h full deposit refund to driver.
+ */
+export async function processBayCheckIn(params: {
+  orderId: string;
+  workshopUserId: string;
+  actorRole: UserRole;
+  jobToken: string;
+  mechanicalPreCheckPassed: boolean;
+  notes: string;
+}) {
+  const order = await prisma.conversionOrder.findUnique({
+    where: { id: params.orderId },
+    include: { driver: true, workshop: true },
+  });
+  if (!order) throw new Error("Order not found");
+  if (order.status !== "DEPOSIT_ESCROWED_BOOKED") {
+    throw new Error(`Order must be DEPOSIT_ESCROWED_BOOKED (current: ${order.status})`);
+  }
+  if (!order.jobToken || order.jobToken !== params.jobToken.trim().toUpperCase()) {
+    throw new Error("Invalid Job Check-In QR Token");
+  }
+
+  const now = new Date();
+
+  if (!params.mechanicalPreCheckPassed) {
+    const refunded = await prisma.conversionOrder.update({
+      where: { id: order.id },
+      data: {
+        status: "REFUNDED_24H",
+        escrowStatus: "REFUNDED",
+        mechanicalPreCheckPassed: false,
+        mechanicalPreCheckNotes: params.notes,
+        refundedAt: now,
+      },
+    });
+
+    await logTransition({
+      orderId: order.id,
+      fromState: order.status,
+      toState: "REFUNDED_24H",
+      actorId: params.workshopUserId,
+      actorRole: params.actorRole,
+      metadata: { reason: "Failed mechanical/compression pre-check", notes: params.notes },
+    });
+
+    await sendSmsAndEmail({
+      toPhone: order.driver.phone,
+      toEmail: order.driver.email,
+      subject: `24h Deposit Refund Initiated (${order.orderCode})`,
+      message: `Your vehicle did not pass the workshop mechanical pre-check (${params.notes}). Your full deposit of ₦${order.depositNgn.toLocaleString()} is queued for 24-hour refund.`,
+    });
+
+    return { order: refunded, milestone1ReleasedNgn: 0 };
+  }
+
+  const milestone1ReleasedNgn = Math.round(
+    (order.escrowAmountNgn * order.milestone1Pct) / 100
+  );
+
+  const checkedIn = await prisma.conversionOrder.update({
+    where: { id: order.id },
+    data: {
+      status: "BAY_CHECKED_IN",
+      escrowStatus: "MILESTONE_1_RELEASED",
+      mechanicalPreCheckPassed: true,
+      mechanicalPreCheckNotes: params.notes,
+      depositPaidAt: order.depositPaidAt || now,
+      milestone1ReleasedNgn,
+      milestone1ReleasedAt: now,
+    },
+  });
+
+  await logTransition({
+    orderId: order.id,
+    fromState: order.status,
+    toState: "BAY_CHECKED_IN",
+    actorId: params.workshopUserId,
+    actorRole: params.actorRole,
+    metadata: {
+      milestone1Pct: order.milestone1Pct,
+      milestone1ReleasedNgn,
+    },
+  });
+
+  return { order: checkedIn, milestone1ReleasedNgn };
+}
+
+/**
+ * Step 4 -> 5: Dual confirmation by Driver (Pickup OTP) + system validation of
+ * SON/NADDC serials & live GPS heartbeat -> Release Final 30%-50% Milestone 2 -> Start Day 0 Repayment.
  */
 export async function confirmPickupAndReleaseEscrow(params: {
   orderId: string;
@@ -154,21 +267,23 @@ export async function confirmPickupAndReleaseEscrow(params: {
     throw new Error("Missing verified OEM serials or GPS tracker ID");
   }
 
-  // Verify live GPS heartbeat before releasing funds
   const gpsPing = await verifyGpsTrackerPing(order.gpsTrackerId);
   if (!gpsPing.online) {
     throw new Error(
-      `GPS tracker ${order.gpsTrackerId} is offline. Cannot release escrow.`
+      `GPS tracker ${order.gpsTrackerId} is offline. Cannot release final escrow.`
     );
   }
 
   const now = new Date();
+  const milestone2ReleasedNgn = Math.max(
+    0,
+    order.escrowAmountNgn - order.milestone1ReleasedNgn
+  );
   const priorityPassCode = `CNG-PASS-${order.orderCode}-${Math.random()
     .toString(36)
     .slice(2, 6)
     .toUpperCase()}`;
 
-  // Calculate next Monday for weekly debit schedule
   const nextMonday = getNextMonday(now);
 
   const scheduleRows = Array.from({ length: order.totalWeeks }, (_, idx) => {
@@ -188,6 +303,8 @@ export async function confirmPickupAndReleaseEscrow(params: {
       data: {
         status: "DUAL_CONFIRMED",
         escrowStatus: "RELEASED",
+        milestone2ReleasedNgn,
+        milestone2ReleasedAt: now,
         escrowReleasedAt: now,
         gpsLastPingAt: now,
       },
@@ -200,7 +317,11 @@ export async function confirmPickupAndReleaseEscrow(params: {
         toState: "DUAL_CONFIRMED",
         actorId: params.driverId,
         actorRole: "DRIVER",
-        metadata: { otpVerified: true, gpsOnline: true },
+        metadata: {
+          otpVerified: true,
+          gpsOnline: true,
+          milestone2ReleasedNgn,
+        },
       },
     });
 
@@ -242,7 +363,7 @@ export async function confirmPickupAndReleaseEscrow(params: {
     toPhone: order.driver.phone,
     toEmail: order.driver.email,
     subject: `Vehicle Pickup Confirmed & Priority Pass Issued (${order.orderCode})`,
-    message: `Dual confirmation complete! Your CNG Priority Pass is ${priorityPassCode}. Weekly debit of ₦${order.weeklyPaymentNgn.toLocaleString()} starts ${nextMonday.toDateString()}.`,
+    message: `Dual confirmation complete! Final escrow (₦${milestone2ReleasedNgn.toLocaleString()}) released. Your CNG Priority Pass is ${priorityPassCode}.`,
   });
 
   return prisma.conversionOrder.findUnique({

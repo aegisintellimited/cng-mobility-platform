@@ -78,8 +78,13 @@ export async function GET() {
       ? Number((((totalPayableNgn - totalFinancedNgn) / totalFinancedNgn) * 100).toFixed(2))
       : 0;
 
+  const config = (await prisma.platformConfig.findUnique({
+    where: { id: "default" },
+  })) ?? { id: "default", milestone1Pct: 60, earlySettlementRebatePct: 75 };
+
   return NextResponse.json({
     role: auth.user.role,
+    config,
     kpis: {
       totalOrders: orders.length,
       activeLoans: activePortfolioOrders.length,

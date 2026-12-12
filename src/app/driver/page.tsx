@@ -12,9 +12,15 @@ import {
   KeyRound,
   AlertTriangle,
   Award,
+  RefreshCw,
+  Zap,
 } from "lucide-react";
 import { PortalNav } from "@/components/PortalNav";
-import { calculateFinancingQuote, formatNgn } from "@/lib/financing";
+import {
+  calculateEarlySettlementQuote,
+  calculateFinancingQuote,
+  formatNgn,
+} from "@/lib/financing";
 
 interface OrderItem {
   id: string;
@@ -27,12 +33,16 @@ interface OrderItem {
   weeklyPaymentNgn: number;
   totalPayableNgn: number;
   estimatedWeeklySavingsNgn: number;
+  depositMethod: string;
+  escrowVirtualAccount: string | null;
+  bookedDate: string | null;
   jobToken: string | null;
   pickupOtp: string | null;
   sla72hDeadline: string | null;
   weeksPaid: number;
   missedWeeks: number;
   daysPastDue: number;
+  earlyRebateNgn: number;
   priorityPassCode: string | null;
   lienReleaseCertCode: string | null;
   gpsImmobilized: boolean;
@@ -70,11 +80,12 @@ export default function DriverPwaPage() {
   const [agreementType, setAgreementType] = useState<"HIRE_PURCHASE" | "MURABAHA">("HIRE_PURCHASE");
   const [signature, setSignature] = useState("");
   const [paymentChannel, setPaymentChannel] = useState<"NIBSS_E_MANDATE" | "CARD_TOKENIZATION">("NIBSS_E_MANDATE");
+  const [depositMethod, setDepositMethod] = useState<"ESCROW_VIRTUAL_ACCOUNT" | "PAY_AT_BAY_QR">("ESCROW_VIRTUAL_ACCOUNT");
 
   // Pickup OTP state
   const [otpInput, setOtpInput] = useState("");
 
-  // Application form state
+  // Application form state (₦0 Pre-Screening)
   const [form, setForm] = useState({
     fullName: "",
     email: "",
@@ -85,8 +96,8 @@ export default function DriverPwaPage() {
     driversLicenseNo: "LSD-12345-LAG",
     plateNumber: "LND-901-AB",
     vinChassis: "1HGCM82633A009999",
-    vehicleMakeModel: "Toyota Corolla 2016",
-    vehicleYear: 2016,
+    vehicleMakeModel: "Toyota Corolla 2012",
+    vehicleYear: 2012,
     proofOfOwnershipRef: "LAG-POO-90012",
     guarantorName: "",
     guarantorPhone: "+23480",
@@ -140,14 +151,14 @@ export default function DriverPwaPage() {
       });
       const data = await res.json();
       if (!res.ok) {
-        setMessage({ type: "err", text: data.error || "Application failed" });
+        setMessage({ type: "err", text: data.error || "Pre-screening failed" });
         return;
       }
       setMessage({
         type: "ok",
         text: data.verification?.kycPassed
-          ? `KYC & Mono Verified! Order ${data.order.orderCode} is ready for Offer & E-Sign.`
-          : `Application ${data.order.orderCode} saved as APPLIED. ${data.verification?.dojah?.details || ""}`,
+          ? `₦0 Pre-Screening Passed! Order ${data.order.orderCode} is PRE_APPROVED.`
+          : `Application ${data.order.orderCode} saved as PRE_SCREENING. ${data.verification?.dojah?.details || ""}`,
       });
       await loadData();
       setActiveTab("dashboard");
@@ -168,16 +179,41 @@ export default function DriverPwaPage() {
           agreementType,
           signature: signature || user?.fullName || "Signed",
           paymentChannel,
+          depositMethod,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        setMessage({ type: "err", text: data.error || "Offer acceptance failed" });
+        setMessage({ type: "err", text: data.error || "Booking failed" });
         return;
       }
       setMessage({
         type: "ok",
-        text: `Escrow locked & assigned to ${data.order.workshop?.name}. Job Token: ${data.order.jobToken}`,
+        text: `Escrow booked at ${data.order.workshop?.name}. Job Check-In QR: ${data.order.jobToken}`,
+      });
+      await loadData();
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleCancelRefund(orderId: string) {
+    setLoading(true);
+    setMessage(null);
+    try {
+      const res = await fetch("/api/driver/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderId, reason: "Driver cancelled before bay check-in" }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setMessage({ type: "err", text: data.error });
+        return;
+      }
+      setMessage({
+        type: "ok",
+        text: "Order cancelled. Automated 24-hour full deposit refund initiated (REFUNDED_24H).",
       });
       await loadData();
     } finally {
@@ -201,7 +237,7 @@ export default function DriverPwaPage() {
       }
       setMessage({
         type: "ok",
-        text: `Pickup confirmed! Escrow released & CNG Priority Pass issued: ${data.order.priorityPassCode}`,
+        text: `Pickup confirmed! Final escrow released & Priority Pass issued: ${data.order.priorityPassCode}`,
       });
       setOtpInput("");
       await loadData();
@@ -210,14 +246,49 @@ export default function DriverPwaPage() {
     }
   }
 
+  async function handleEarlySettlement(orderId: string) {
+    setLoading(true);
+    setMessage(null);
+    try {
+      const res = await fetch("/api/driver/settle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderId }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setMessage({ type: "err", text: data.error });
+        return;
+      }
+      setMessage({
+        type: "ok",
+        text: `Early Settlement Complete! Rebate saved: ${formatNgn(
+          data.quote.rebateAmountNgn
+        )}. Lien Release: ${data.order.lienReleaseCertCode}`,
+      });
+      await loadData();
+    } finally {
+      setLoading(false);
+    }
+  }
+
   const latestOrder = orders[0];
+  const earlyQuote = latestOrder
+    ? calculateEarlySettlementQuote({
+        financedAmountNgn: latestOrder.financedAmountNgn,
+        totalPayableNgn: latestOrder.totalPayableNgn,
+        totalWeeks: latestOrder.totalWeeks,
+        weeklyPaymentNgn: latestOrder.weeklyPaymentNgn,
+        weeksPaid: latestOrder.weeksPaid,
+        rebatePct: 75,
+      })
+    : null;
 
   return (
     <div className="min-h-screen bg-slate-100 pb-20">
       <PortalNav user={user} />
 
       <div className="mx-auto max-w-3xl px-4 pt-5">
-        {/* Mobile PWA Tabs */}
         <div className="mb-5 flex gap-2 rounded-2xl bg-white p-1.5 shadow-sm">
           <button
             onClick={() => setActiveTab("dashboard")}
@@ -237,7 +308,7 @@ export default function DriverPwaPage() {
                 : "text-slate-600 hover:bg-slate-100"
             }`}
           >
-            New CNG Financing Application
+            ₦0 Pre-Screening Application
           </button>
         </div>
 
@@ -262,18 +333,17 @@ export default function DriverPwaPage() {
                   No Active CNG Conversion Yet
                 </h2>
                 <p className="mt-1 text-xs text-slate-500">
-                  Apply with any Nigerian bank account to get converted in 72 hours.
+                  Complete ₦0 pre-screening first—pay deposit only after approval.
                 </p>
                 <button
                   onClick={() => setActiveTab("apply")}
                   className="mt-4 rounded-xl bg-emerald-700 px-5 py-2.5 text-xs font-bold text-white"
                 >
-                  Start Application
+                  Start ₦0 Pre-Screening
                 </button>
               </div>
             ) : (
               <>
-                {/* Status Banner */}
                 <div className="rounded-3xl bg-emerald-950 p-5 text-white shadow-md">
                   <div className="flex items-start justify-between">
                     <div>
@@ -318,23 +388,22 @@ export default function DriverPwaPage() {
                   </div>
                 </div>
 
-                {/* Offer & E-Sign Card */}
-                {latestOrder.status === "KYC_VERIFIED" && (
+                {/* Step 2: Pre-Approved Offer, E-Sign & Escrow Deposit */}
+                {latestOrder.status === "PRE_APPROVED" && (
                   <div className="rounded-3xl bg-white p-5 shadow-sm">
                     <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
                       <Wallet className="h-4 w-4 text-emerald-600" />
-                      Step 2: E-Sign Agreement &amp; Setup Paystack Mandate
+                      Pre-Approved! E-Sign &amp; Book Workshop Bay
                     </div>
                     <p className="mt-1 text-xs text-slate-500">
-                      Upfront Deposit: <strong>{formatNgn(latestOrder.depositNgn)}</strong> •{" "}
-                      {latestOrder.totalWeeks} weekly Monday debits of{" "}
-                      <strong>{formatNgn(latestOrder.weeklyPaymentNgn)}</strong>.
+                      Deposit: <strong>{formatNgn(latestOrder.depositNgn)}</strong> (24h
+                      full refund guaranteed if mechanical pre-check fails).
                     </p>
 
-                    <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                    <div className="mt-4 grid gap-3 sm:grid-cols-3">
                       <div>
                         <label className="text-xs font-semibold text-slate-700">
-                          Financing Structure
+                          Agreement Type
                         </label>
                         <select
                           value={agreementType}
@@ -343,13 +412,32 @@ export default function DriverPwaPage() {
                           }
                           className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
                         >
-                          <option value="HIRE_PURCHASE">Hire-Purchase Agreement</option>
-                          <option value="MURABAHA">Shariah-Compliant Murabaha</option>
+                          <option value="HIRE_PURCHASE">Hire-Purchase</option>
+                          <option value="MURABAHA">Murabaha (Zero-Interest)</option>
                         </select>
                       </div>
                       <div>
                         <label className="text-xs font-semibold text-slate-700">
-                          Paystack Mandate Channel
+                          Deposit Escrow Method
+                        </label>
+                        <select
+                          value={depositMethod}
+                          onChange={(e) =>
+                            setDepositMethod(
+                              e.target.value as "ESCROW_VIRTUAL_ACCOUNT" | "PAY_AT_BAY_QR"
+                            )
+                          }
+                          className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                        >
+                          <option value="ESCROW_VIRTUAL_ACCOUNT">
+                            Escrow Virtual Account
+                          </option>
+                          <option value="PAY_AT_BAY_QR">Pay-at-Bay QR</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-xs font-semibold text-slate-700">
+                          Weekly Mandate
                         </label>
                         <select
                           value={paymentChannel}
@@ -360,19 +448,15 @@ export default function DriverPwaPage() {
                           }
                           className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
                         >
-                          <option value="NIBSS_E_MANDATE">
-                            NIBSS e-Mandate (Direct Debit)
-                          </option>
-                          <option value="CARD_TOKENIZATION">
-                            Card Tokenization Fallback
-                          </option>
+                          <option value="NIBSS_E_MANDATE">NIBSS e-Mandate</option>
+                          <option value="CARD_TOKENIZATION">Card Tokenization</option>
                         </select>
                       </div>
                     </div>
 
                     <div className="mt-3">
                       <label className="text-xs font-semibold text-slate-700">
-                        Digital E-Signature (Type Full Legal Name)
+                        Digital E-Signature (Full Legal Name)
                       </label>
                       <input
                         type="text"
@@ -389,51 +473,73 @@ export default function DriverPwaPage() {
                       className="mt-4 w-full rounded-xl bg-emerald-700 py-3 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-60"
                     >
                       {loading
-                        ? "Locking Escrow..."
-                        : `Pay ${formatNgn(latestOrder.depositNgn)} Deposit & Lock Escrow`}
+                        ? "Locking Escrow & Booking Bay..."
+                        : `E-Sign, Lock ${formatNgn(latestOrder.depositNgn)} Escrow & Book Bay`}
                     </button>
                   </div>
                 )}
 
-                {/* Workshop Booking & Pickup OTP */}
+                {/* Workshop Booking, Job Check-In QR & Pickup OTP */}
                 {latestOrder.workshop &&
                   [
-                    "APPROVED_ESCROW_LOCKED",
+                    "DEPOSIT_ESCROWED_BOOKED",
+                    "BAY_CHECKED_IN",
                     "IN_CONVERSION",
                     "AWAITING_DRIVER_CONFIRMATION",
                   ].includes(latestOrder.status) && (
                     <div className="rounded-3xl bg-white p-5 shadow-sm">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                          <MapPin className="h-4 w-4 text-emerald-600" />
-                          Assigned 4.2★+ Workshop
+                      <div className="flex flex-wrap items-center justify-between gap-4">
+                        <div className="flex-1">
+                          <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                            <MapPin className="h-4 w-4 text-emerald-600" />
+                            Booked 4.2★+ Workshop Bay
+                          </div>
+                          <div className="mt-2 text-xs">
+                            <div className="font-bold text-slate-900">
+                              {latestOrder.workshop.name} ({latestOrder.workshop.rating}★)
+                            </div>
+                            <div className="text-slate-600">{latestOrder.workshop.address}</div>
+                            {latestOrder.escrowVirtualAccount && (
+                              <div className="mt-1 text-[11px] text-emerald-800">
+                                Escrow Account: <strong>{latestOrder.escrowVirtualAccount}</strong>
+                              </div>
+                            )}
+                            <div className="mt-2 flex flex-wrap gap-3">
+                              <a
+                                target="_blank"
+                                rel="noreferrer"
+                                href={`https://maps.google.com/?q=${latestOrder.workshop.latitude},${latestOrder.workshop.longitude}`}
+                                className="font-semibold text-emerald-700 underline"
+                              >
+                                Google Maps
+                              </a>
+                              <span className="text-slate-500">
+                                Pickup OTP: <strong>{latestOrder.pickupOtp}</strong>
+                              </span>
+                            </div>
+                          </div>
                         </div>
-                        <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-900">
-                          Job Token: {latestOrder.jobToken}
-                        </span>
+
+                        {latestOrder.jobToken && (
+                          <div className="rounded-2xl border border-slate-200 bg-slate-50 p-2.5 text-center">
+                            <QRCodeSVG value={latestOrder.jobToken} size={84} />
+                            <div className="mt-1 font-mono text-[10px] font-bold text-slate-700">
+                              {latestOrder.jobToken}
+                            </div>
+                          </div>
+                        )}
                       </div>
 
-                      <div className="mt-3 rounded-2xl bg-slate-50 p-3.5 text-xs">
-                        <div className="font-bold text-slate-900">
-                          {latestOrder.workshop.name} ({latestOrder.workshop.rating}★)
-                        </div>
-                        <div className="mt-0.5 text-slate-600">
-                          {latestOrder.workshop.address}
-                        </div>
-                        <div className="mt-2 flex flex-wrap gap-3">
-                          <a
-                            target="_blank"
-                            rel="noreferrer"
-                            href={`https://maps.google.com/?q=${latestOrder.workshop.latitude},${latestOrder.workshop.longitude}`}
-                            className="font-semibold text-emerald-700 underline"
-                          >
-                            Open Google Maps Directions
-                          </a>
-                          <span className="text-slate-500">
-                            Your Pickup OTP: <strong>{latestOrder.pickupOtp}</strong>
-                          </span>
-                        </div>
-                      </div>
+                      {latestOrder.status === "DEPOSIT_ESCROWED_BOOKED" && (
+                        <button
+                          disabled={loading}
+                          onClick={() => handleCancelRefund(latestOrder.id)}
+                          className="mt-4 inline-flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-bold text-red-800 hover:bg-red-100"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          Cancel Before Bay Check-In (24h Full Refund)
+                        </button>
+                      )}
 
                       {latestOrder.status === "AWAITING_DRIVER_CONFIRMATION" && (
                         <div className="mt-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-4">
@@ -441,10 +547,6 @@ export default function DriverPwaPage() {
                             <KeyRound className="h-4 w-4 text-emerald-700" />
                             Vehicle Ready! Confirm Vehicle Pickup (OTP)
                           </div>
-                          <p className="mt-1 text-[11px] text-emerald-800">
-                            Enter your 6-digit Pickup OTP after inspecting your converted
-                            vehicle to release workshop escrow and activate your Priority Pass.
-                          </p>
                           <div className="mt-3 flex gap-2">
                             <input
                               type="text"
@@ -459,11 +561,42 @@ export default function DriverPwaPage() {
                               onClick={() => handleConfirmPickup(latestOrder.id)}
                               className="flex-1 rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800"
                             >
-                              Confirm Vehicle Pickup (OTP)
+                              Confirm Pickup (OTP)
                             </button>
                           </div>
                         </div>
                       )}
+                    </div>
+                  )}
+
+                {/* Early Settlement / Pay-Down Rebate Card */}
+                {earlyQuote &&
+                  ["ACTIVE_REPAYMENT", "ARREARS", "IMMOBILIZED"].includes(
+                    latestOrder.status
+                  ) && (
+                    <div className="rounded-3xl border border-emerald-200 bg-emerald-50 p-5 shadow-sm">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2 text-sm font-extrabold text-emerald-950">
+                          <Zap className="h-4 w-4 text-emerald-700" />
+                          Early Settlement (Zero Penalty + {earlyQuote.rebatePct}% Rebate)
+                        </div>
+                        <span className="rounded-full bg-emerald-700 px-2.5 py-0.5 text-[11px] font-bold text-white">
+                          Save {formatNgn(earlyQuote.rebateAmountNgn)}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-emerald-900">
+                        Clear remaining {earlyQuote.remainingInstallments} weeks now for{" "}
+                        <strong>{formatNgn(earlyQuote.netPayoffNgn)}</strong> (instead of{" "}
+                        {formatNgn(earlyQuote.grossRemainingNgn)}) and receive your Lien
+                        Release Certificate immediately.
+                      </p>
+                      <button
+                        disabled={loading}
+                        onClick={() => handleEarlySettlement(latestOrder.id)}
+                        className="mt-3 rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800"
+                      >
+                        Settle Early for {formatNgn(earlyQuote.netPayoffNgn)}
+                      </button>
                     </div>
                   )}
 
@@ -478,10 +611,6 @@ export default function DriverPwaPage() {
                         <h3 className="mt-2 text-base font-extrabold text-slate-900">
                           {latestOrder.priorityPassCode}
                         </h3>
-                        <p className="mt-1 text-xs text-slate-500">
-                          Present this QR pass at partner CNG mother/daughter stations for
-                          fast-lane refuelling.
-                        </p>
                         {latestOrder.lienReleaseCertCode && (
                           <div className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900">
                             <Award className="h-4 w-4 text-amber-600" />
@@ -496,7 +625,6 @@ export default function DriverPwaPage() {
                   </div>
                 )}
 
-                {/* Repayment Schedule */}
                 {latestOrder.repayments.length > 0 && (
                   <div className="rounded-3xl bg-white p-5 shadow-sm">
                     <h3 className="text-sm font-bold text-slate-900">
@@ -504,10 +632,7 @@ export default function DriverPwaPage() {
                     </h3>
                     <div className="mt-3 max-h-64 overflow-y-auto divide-y divide-slate-100 text-xs">
                       {latestOrder.repayments.map((r) => (
-                        <div
-                          key={r.id}
-                          className="flex items-center justify-between py-2.5"
-                        >
+                        <div key={r.id} className="flex items-center justify-between py-2.5">
                           <div>
                             <span className="font-bold text-slate-800">
                               Week {r.weekNumber}
@@ -517,12 +642,10 @@ export default function DriverPwaPage() {
                             </span>
                           </div>
                           <div className="flex items-center gap-3">
-                            <span className="font-semibold">
-                              {formatNgn(r.amountNgn)}
-                            </span>
+                            <span className="font-semibold">{formatNgn(r.amountNgn)}</span>
                             <span
                               className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                                r.status === "PAID"
+                                r.status === "PAID" || r.status === "WAIVED"
                                   ? "bg-emerald-100 text-emerald-800"
                                   : r.status === "FAILED"
                                   ? "bg-red-100 text-red-800"
@@ -549,15 +672,14 @@ export default function DriverPwaPage() {
           >
             <div>
               <h2 className="text-lg font-extrabold text-slate-900">
-                Bank-Agnostic Driver Onboarding &amp; KYC
+                ₦0 Pre-Screening (Owner-Driver • 2008+ • 6m+ Tenure)
               </h2>
               <p className="text-xs text-slate-500">
-                Automated Dojah BVN/NIN/FRSC verification + Mono 6-month Bolt/inDrive
-                inflow scan.
+                No upfront fee. Automated Dojah BVN/NIN/FRSC match + Mono 6-month
+                Bolt/inDrive inflow scan.
               </p>
             </div>
 
-            {/* Dynamic Calculator */}
             <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4">
               <div className="flex items-center justify-between text-xs font-bold text-emerald-950">
                 <span>Conversion Kit Financing Calculator</span>
@@ -569,9 +691,7 @@ export default function DriverPwaPage() {
                 max={1300000}
                 step={50000}
                 value={form.kitCostNgn}
-                onChange={(e) =>
-                  setForm({ ...form, kitCostNgn: Number(e.target.value) })
-                }
+                onChange={(e) => setForm({ ...form, kitCostNgn: Number(e.target.value) })}
                 className="mt-2 w-full accent-emerald-700"
               />
               <div className="mt-2 flex flex-wrap gap-2">
@@ -593,9 +713,7 @@ export default function DriverPwaPage() {
               <div className="mt-3 grid grid-cols-3 gap-2 text-center text-xs">
                 <div className="rounded-xl bg-white p-2">
                   <div className="text-slate-500">10% Deposit</div>
-                  <div className="font-bold text-slate-900">
-                    {formatNgn(quote.depositNgn)}
-                  </div>
+                  <div className="font-bold text-slate-900">{formatNgn(quote.depositNgn)}</div>
                 </div>
                 <div className="rounded-xl bg-white p-2">
                   <div className="text-slate-500">Weekly Debit</div>
@@ -655,14 +773,12 @@ export default function DriverPwaPage() {
                 required
                 placeholder="Driver's License No."
                 value={form.driversLicenseNo}
-                onChange={(e) =>
-                  setForm({ ...form, driversLicenseNo: e.target.value })
-                }
+                onChange={(e) => setForm({ ...form, driversLicenseNo: e.target.value })}
                 className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
               />
               <input
                 required
-                placeholder="Plate Number (e.g. KJA-482-XY)"
+                placeholder="Plate Number"
                 value={form.plateNumber}
                 onChange={(e) => setForm({ ...form, plateNumber: e.target.value })}
                 className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
@@ -678,9 +794,15 @@ export default function DriverPwaPage() {
                 required
                 placeholder="Vehicle Make & Model"
                 value={form.vehicleMakeModel}
-                onChange={(e) =>
-                  setForm({ ...form, vehicleMakeModel: e.target.value })
-                }
+                onChange={(e) => setForm({ ...form, vehicleMakeModel: e.target.value })}
+                className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
+              />
+              <input
+                required
+                type="number"
+                placeholder="Vehicle Year (2008+)"
+                value={form.vehicleYear}
+                onChange={(e) => setForm({ ...form, vehicleYear: Number(e.target.value) })}
                 className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
               />
               <input
@@ -690,7 +812,7 @@ export default function DriverPwaPage() {
                 onChange={(e) =>
                   setForm({ ...form, proofOfOwnershipRef: e.target.value })
                 }
-                className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                className="rounded-xl border border-slate-300 px-3 py-2 text-xs sm:col-span-2"
               />
             </div>
 
@@ -703,18 +825,14 @@ export default function DriverPwaPage() {
                   required
                   placeholder="Guarantor Full Name"
                   value={form.guarantorName}
-                  onChange={(e) =>
-                    setForm({ ...form, guarantorName: e.target.value })
-                  }
+                  onChange={(e) => setForm({ ...form, guarantorName: e.target.value })}
                   className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
                 />
                 <input
                   required
                   placeholder="Guarantor Phone"
                   value={form.guarantorPhone}
-                  onChange={(e) =>
-                    setForm({ ...form, guarantorPhone: e.target.value })
-                  }
+                  onChange={(e) => setForm({ ...form, guarantorPhone: e.target.value })}
                   className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
                 />
                 <input
@@ -732,10 +850,7 @@ export default function DriverPwaPage() {
                   placeholder="Monthly Income (NGN)"
                   value={form.guarantorIncomeNgn}
                   onChange={(e) =>
-                    setForm({
-                      ...form,
-                      guarantorIncomeNgn: Number(e.target.value),
-                    })
+                    setForm({ ...form, guarantorIncomeNgn: Number(e.target.value) })
                   }
                   className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
                 />
@@ -745,12 +860,12 @@ export default function DriverPwaPage() {
             <div className="border-t border-slate-200 pt-3">
               <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-slate-800">
                 <Upload className="h-3.5 w-3.5 text-emerald-700" />
-                Bolt/inDrive Earnings &amp; Mono Open Banking Validation
+                Bolt/inDrive 10s Recording &amp; Mono 6-Month Scan
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
                 <input
                   required
-                  placeholder="10s Screen Recording Ref / Video"
+                  placeholder="10s Screen Recording Ref"
                   value={form.screenRecordingRef}
                   onChange={(e) =>
                     setForm({ ...form, screenRecordingRef: e.target.value })
@@ -759,7 +874,7 @@ export default function DriverPwaPage() {
                 />
                 <input
                   required
-                  placeholder="Mono Bank Link Account ID"
+                  placeholder="Mono Bank Account ID"
                   value={form.monoCodeOrAccountId}
                   onChange={(e) =>
                     setForm({ ...form, monoCodeOrAccountId: e.target.value })
@@ -775,9 +890,7 @@ export default function DriverPwaPage() {
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 py-3 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-60"
             >
               <CheckCircle2 className="h-4 w-4" />
-              {loading
-                ? "Running Dojah & Mono Verification..."
-                : "Submit Application & Verify KYC"}
+              {loading ? "Running ₦0 Pre-Screening..." : "Submit ₦0 Pre-Screening"}
             </button>
           </form>
         )}

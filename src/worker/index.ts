@@ -119,8 +119,8 @@ export async function runSlaMonitorSweep() {
   const overdueOrders = await prisma.conversionOrder.findMany({
     where: {
       OR: [
-        { status: "APPROVED_ESCROW_LOCKED", sla24hDeadline: { lt: now } },
-        { status: "IN_CONVERSION", sla72hDeadline: { lt: now } },
+        { status: "DEPOSIT_ESCROWED_BOOKED", sla24hDeadline: { lt: now } },
+        { status: { in: ["BAY_CHECKED_IN", "IN_CONVERSION"] }, sla72hDeadline: { lt: now } },
       ],
     },
     include: { workshop: true },

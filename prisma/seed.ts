@@ -12,6 +12,16 @@ function hashPassword(password: string): string {
 async function main() {
   console.log("Seeding CNG Mobility Financing Platform...");
 
+  await prisma.platformConfig.upsert({
+    where: { id: "default" },
+    update: {},
+    create: {
+      id: "default",
+      milestone1Pct: 60,
+      earlySettlementRebatePct: 75,
+    },
+  });
+
   const defaultPass = hashPassword("CngDemo2026!");
 
   // 1. Sample Workshops

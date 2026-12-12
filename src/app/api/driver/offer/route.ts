@@ -3,13 +3,17 @@ import { z } from "zod";
 import { requireSessionRole } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { setupPaystackMandateAndDeposit } from "@/lib/adapters/paystack";
-import { lockEscrowAndAssignWorkshop } from "@/lib/state-machine";
+import { lockDepositAndBookWorkshopBay } from "@/lib/state-machine";
 
 const offerSchema = z.object({
   orderId: z.string().min(1),
   agreementType: z.enum(["HIRE_PURCHASE", "MURABAHA"]),
   signature: z.string().min(3),
   paymentChannel: z.enum(["NIBSS_E_MANDATE", "CARD_TOKENIZATION"]),
+  depositMethod: z
+    .enum(["ESCROW_VIRTUAL_ACCOUNT", "PAY_AT_BAY_QR"])
+    .default("ESCROW_VIRTUAL_ACCOUNT"),
+  bookedDate: z.string().optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -34,14 +38,13 @@ export async function POST(req: NextRequest) {
     if (!order || order.driverId !== auth.user.userId) {
       return NextResponse.json({ error: "Order not found" }, { status: 404 });
     }
-    if (order.status !== "KYC_VERIFIED") {
+    if (order.status !== "PRE_APPROVED") {
       return NextResponse.json(
-        { error: `Order must be KYC_VERIFIED (current: ${order.status})` },
+        { error: `Order must be PRE_APPROVED (current: ${order.status})` },
         { status: 400 }
       );
     }
 
-    // 1. Record e-signature
     await prisma.conversionOrder.update({
       where: { id: order.id },
       data: {
@@ -51,20 +54,22 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    // 2. Setup Paystack Mandate + Deposit
     const mandate = await setupPaystackMandateAndDeposit({
       email: auth.user.email,
       depositNgn: order.depositNgn,
       channel: parsed.data.paymentChannel,
     });
 
-    // 3. Lock Escrow & Auto-Assign 4.2★+ Workshop
-    const updatedOrder = await lockEscrowAndAssignWorkshop({
+    const updatedOrder = await lockDepositAndBookWorkshopBay({
       orderId: order.id,
       actorId: auth.user.userId,
       actorRole: auth.user.role,
+      depositMethod: parsed.data.depositMethod,
       mandateCode: mandate.mandateCode,
       authCode: mandate.authCode,
+      bookedDate: parsed.data.bookedDate
+        ? new Date(parsed.data.bookedDate)
+        : undefined,
     });
 
     return NextResponse.json({ order: updatedOrder, mandate });

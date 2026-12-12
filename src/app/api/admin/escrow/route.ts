@@ -6,7 +6,7 @@ import { logTransition } from "@/lib/state-machine";
 
 const escrowSchema = z.object({
   orderId: z.string().min(1),
-  action: z.enum(["RELEASE", "FREEZE"]),
+  action: z.enum(["RELEASE", "FREEZE", "REFUND_24H"]),
 });
 
 export async function POST(req: NextRequest) {
@@ -30,14 +30,20 @@ export async function POST(req: NextRequest) {
   }
 
   const nextEscrowStatus =
-    parsed.data.action === "RELEASE" ? "RELEASED" : "FROZEN";
+    parsed.data.action === "RELEASE"
+      ? "RELEASED"
+      : parsed.data.action === "REFUND_24H"
+      ? "REFUNDED"
+      : "FROZEN";
 
   const updated = await prisma.conversionOrder.update({
     where: { id: order.id },
     data: {
       escrowStatus: nextEscrowStatus,
-      escrowReleasedAt:
-        parsed.data.action === "RELEASE" ? new Date() : order.escrowReleasedAt,
+      ...(parsed.data.action === "RELEASE" ? { escrowReleasedAt: new Date() } : {}),
+      ...(parsed.data.action === "REFUND_24H"
+        ? { status: "REFUNDED_24H", refundedAt: new Date() }
+        : {}),
     },
   });
 

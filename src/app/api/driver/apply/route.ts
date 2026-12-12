@@ -23,7 +23,7 @@ const applySchema = z.object({
   plateNumber: z.string().min(5),
   vinChassis: z.string().min(8),
   vehicleMakeModel: z.string().min(3),
-  vehicleYear: z.coerce.number().int().min(2005).max(2027),
+  vehicleYear: z.coerce.number().int().min(1990).max(2027),
   proofOfOwnershipRef: z.string().min(3),
   guarantorName: z.string().min(3),
   guarantorPhone: z.string().min(10),
@@ -111,6 +111,7 @@ export async function POST(req: NextRequest) {
         screenRecordingRef: d.screenRecordingRef,
         monoAccountId: mono.accountId,
         monoAvgMonthlyInflowNgn: mono.avgMonthlyInflowNgn,
+        monoTenureMonths: mono.tenureMonths,
         monoBoltIndriveDetected: mono.boltIndriveDetected,
         dojahVerified: dojah.verified,
         dojahNameMatchScore: dojah.nameMatchScore,
@@ -133,14 +134,28 @@ export async function POST(req: NextRequest) {
         screenRecordingRef: d.screenRecordingRef,
         monoAccountId: mono.accountId,
         monoAvgMonthlyInflowNgn: mono.avgMonthlyInflowNgn,
+        monoTenureMonths: mono.tenureMonths,
         monoBoltIndriveDetected: mono.boltIndriveDetected,
         dojahVerified: dojah.verified,
         dojahNameMatchScore: dojah.nameMatchScore,
       },
     });
 
+    const vehicleAgeOk = d.vehicleYear >= 2008;
+    const tenureOk = mono.tenureMonths >= 6 && mono.eligible;
+    const ownerMatchOk = dojah.verified && dojah.vehicleOwnerMatch;
+
+    if (!vehicleAgeOk) {
+      return NextResponse.json(
+        {
+          error: `Underwriting rejected: Vehicle model year ${d.vehicleYear} is older than 2008 minimum.`,
+        },
+        { status: 400 }
+      );
+    }
+
     const quote = calculateFinancingQuote(d.kitCostNgn, d.tenureMonths);
-    const kycPassed = dojah.verified && dojah.vehicleOwnerMatch && mono.eligible;
+    const kycPassed = vehicleAgeOk && tenureOk && ownerMatchOk;
 
     const orderCode = `CNG-${new Date().getFullYear()}-${Math.floor(
       1000 + Math.random() * 9000
@@ -150,7 +165,7 @@ export async function POST(req: NextRequest) {
       data: {
         orderCode,
         driverId: userId,
-        status: kycPassed ? "KYC_VERIFIED" : "APPLIED",
+        status: kycPassed ? "PRE_APPROVED" : "PRE_SCREENING",
         financedAmountNgn: quote.financedAmountNgn,
         depositNgn: quote.depositNgn,
         tenureMonths: quote.tenureMonths,
@@ -163,15 +178,16 @@ export async function POST(req: NextRequest) {
 
     await logTransition({
       orderId: order.id,
-      fromState: "APPLIED",
+      fromState: "PRE_SCREENING",
       toState: order.status,
       actorId: userId,
       actorRole: "DRIVER",
       metadata: {
+        vehicleYear: d.vehicleYear,
         dojahVerified: dojah.verified,
         nameMatchScore: dojah.nameMatchScore,
+        monoTenureMonths: mono.tenureMonths,
         monoEligible: mono.eligible,
-        monoAvgMonthlyInflowNgn: mono.avgMonthlyInflowNgn,
       },
     });
 

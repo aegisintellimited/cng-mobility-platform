@@ -2,10 +2,12 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
+  Calendar,
   Camera,
   CheckCircle2,
   Clock,
   Cpu,
+  QrCode,
   Radio,
   Star,
   Wrench,
@@ -17,7 +19,10 @@ interface WorkshopJob {
   orderCode: string;
   jobToken: string | null;
   status: string;
+  bookedDate: string | null;
   sla72hDeadline: string | null;
+  milestone1Pct: number;
+  milestone1ReleasedNgn: number;
   driver: {
     fullName: string;
     phone: string;
@@ -36,6 +41,7 @@ interface WorkshopInfo {
   address: string;
   rating: number;
   totalJobs: number;
+  dailyBayCapacity: number;
   status: string;
   nextAuditDate: string;
 }
@@ -52,10 +58,16 @@ export default function WorkshopPortalPage() {
     { serialNumber: string; kitType: string; manufacturer: string }[]
   >([]);
   const [selectedJob, setSelectedJob] = useState<WorkshopJob | null>(null);
+  const [bayCapacity, setBayCapacity] = useState(4);
+  const [checkInJobId, setCheckInJobId] = useState<string | null>(null);
+  const [checkInToken, setCheckInToken] = useState("");
+  const [checkInPass, setCheckInPass] = useState(true);
+  const [checkInNotes, setCheckInNotes] = useState(
+    "Engine compression 145+ PSI, cooling & ignition healthy"
+  );
   const [message, setMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [loading, setLoading] = useState(false);
 
-  // Verification gate form
   const [gate, setGate] = useState({
     prePhotoUrl: "https://storage.local/pre-conversion-geo.jpg",
     postPhotoUrl: "https://storage.local/post-conversion-geo.jpg",
@@ -77,6 +89,9 @@ export default function WorkshopPortalPage() {
     if (res.ok) {
       const data = await res.json();
       setWorkshop(data.workshop);
+      if (data.workshop?.dailyBayCapacity) {
+        setBayCapacity(data.workshop.dailyBayCapacity);
+      }
       setJobs(data.jobs || []);
       setAvailableSerials(data.availableSerials || []);
     }
@@ -85,6 +100,59 @@ export default function WorkshopPortalPage() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  async function handleUpdateCapacity() {
+    setLoading(true);
+    try {
+      const res = await fetch("/api/workshop/capacity", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dailyBayCapacity: bayCapacity }),
+      });
+      if (res.ok) {
+        setMessage({
+          type: "ok",
+          text: `Daily bay capacity updated to ${bayCapacity} conversion slots/day.`,
+        });
+        await loadData();
+      }
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleBayCheckIn(e: React.FormEvent) {
+    e.preventDefault();
+    if (!checkInJobId) return;
+    setLoading(true);
+    setMessage(null);
+    try {
+      const res = await fetch(`/api/workshop/jobs/${checkInJobId}/checkin`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jobToken: checkInToken,
+          mechanicalPreCheckPassed: checkInPass,
+          notes: checkInNotes,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setMessage({ type: "err", text: data.error });
+        return;
+      }
+      setMessage({
+        type: "ok",
+        text: checkInPass
+          ? `Bay Check-In Verified! Milestone 1 upfront payout (₦${data.milestone1ReleasedNgn.toLocaleString()}) released.`
+          : "Mechanical pre-check failed. Automated 24-hour full deposit refund initiated.",
+      });
+      setCheckInJobId(null);
+      await loadData();
+    } finally {
+      setLoading(false);
+    }
+  }
 
   async function handleStartJob(jobId: string) {
     setLoading(true);
@@ -131,7 +199,7 @@ export default function WorkshopPortalPage() {
       }
       setMessage({
         type: "ok",
-        text: `Verification Gate Passed! ${selectedJob.orderCode} is now AWAITING_DRIVER_CONFIRMATION.`,
+        text: `Verification Gate Passed! ${selectedJob.orderCode} is now AWAITING_DRIVER_CONFIRMATION for final balance payout.`,
       });
       setSelectedJob(null);
       await loadData();
@@ -153,7 +221,7 @@ export default function WorkshopPortalPage() {
 
       <main className="mx-auto max-w-6xl space-y-6 px-4 pt-6">
         {workshop && (
-          <div className="grid gap-4 rounded-3xl bg-white p-5 shadow-sm sm:grid-cols-4">
+          <div className="grid gap-4 rounded-3xl bg-white p-5 shadow-sm sm:grid-cols-5">
             <div className="sm:col-span-2">
               <div className="text-xs font-bold uppercase tracking-wider text-emerald-700">
                 Certified Partner Workshop
@@ -169,7 +237,7 @@ export default function WorkshopPortalPage() {
                 {workshop.rating.toFixed(1)} / 5.0
               </div>
               <div className="text-[11px] font-medium text-amber-900">
-                Live Scorecard ({workshop.totalJobs} jobs)
+                Scorecard ({workshop.totalJobs} jobs)
               </div>
             </div>
             <div className="rounded-2xl bg-emerald-50 p-3.5 text-center">
@@ -178,6 +246,27 @@ export default function WorkshopPortalPage() {
               </div>
               <div className="mt-0.5 text-[11px] font-medium text-emerald-700">
                 Next Quarterly Audit
+              </div>
+            </div>
+            <div className="rounded-2xl border border-slate-200 p-3 text-center">
+              <div className="flex items-center justify-center gap-1 text-xs font-bold text-slate-700">
+                <Calendar className="h-3.5 w-3.5 text-emerald-700" /> Daily Bays
+              </div>
+              <div className="mt-1.5 flex items-center justify-center gap-1.5">
+                <input
+                  type="number"
+                  min={1}
+                  max={30}
+                  value={bayCapacity}
+                  onChange={(e) => setBayCapacity(Number(e.target.value))}
+                  className="w-14 rounded-lg border border-slate-300 px-2 py-1 text-center text-xs font-bold"
+                />
+                <button
+                  onClick={handleUpdateCapacity}
+                  className="rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-bold text-white"
+                >
+                  Save
+                </button>
               </div>
             </div>
           </div>
@@ -195,12 +284,64 @@ export default function WorkshopPortalPage() {
           </div>
         )}
 
+        {/* Bay Check-In QR & Mechanical Pre-Check Modal */}
+        {checkInJobId && (
+          <form
+            onSubmit={handleBayCheckIn}
+            className="rounded-3xl border border-emerald-300 bg-emerald-50 p-5 shadow-sm"
+          >
+            <h3 className="flex items-center gap-2 text-sm font-extrabold text-emerald-950">
+              <QrCode className="h-4 w-4 text-emerald-700" />
+              Bay Check-In (QR Scan) &amp; Mechanical Pre-Check
+            </h3>
+            <div className="mt-3 grid gap-3 sm:grid-cols-3 text-xs">
+              <input
+                required
+                placeholder="Driver Job QR Token (e.g. JOB-XXXX)"
+                value={checkInToken}
+                onChange={(e) => setCheckInToken(e.target.value)}
+                className="rounded-xl border border-emerald-300 bg-white px-3 py-2 font-mono font-bold"
+              />
+              <select
+                value={checkInPass ? "PASS" : "FAIL"}
+                onChange={(e) => setCheckInPass(e.target.value === "PASS")}
+                className="rounded-xl border border-emerald-300 bg-white px-3 py-2 font-semibold"
+              >
+                <option value="PASS">PASS — Release Milestone 1 Upfront</option>
+                <option value="FAIL">FAIL — Trigger 24h Full Deposit Refund</option>
+              </select>
+              <input
+                required
+                placeholder="Compression / Mechanical Notes"
+                value={checkInNotes}
+                onChange={(e) => setCheckInNotes(e.target.value)}
+                className="rounded-xl border border-emerald-300 bg-white px-3 py-2"
+              />
+            </div>
+            <div className="mt-3 flex gap-2">
+              <button
+                type="submit"
+                disabled={loading}
+                className="rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white"
+              >
+                Confirm Bay Check-In
+              </button>
+              <button
+                type="button"
+                onClick={() => setCheckInJobId(null)}
+                className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
+
         <div className="grid gap-6 lg:grid-cols-12">
-          {/* Job Queue */}
           <div className="space-y-3 lg:col-span-7">
             <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
               <Wrench className="h-4 w-4 text-emerald-700" />
-              Assigned Conversion Job Queue ({jobs.length})
+              Booking Calendar &amp; Conversion Queue ({jobs.length})
             </h2>
 
             {jobs.map((job) => (
@@ -220,6 +361,12 @@ export default function WorkshopPortalPage() {
                       Plate: <strong>{job.driver.driverProfile?.plateNumber}</strong> • VIN:{" "}
                       <span className="font-mono">{job.driver.driverProfile?.vinChassis}</span>
                     </div>
+                    {job.milestone1ReleasedNgn > 0 && (
+                      <div className="mt-1 text-[11px] font-semibold text-emerald-700">
+                        Milestone 1 ({job.milestone1Pct}%) Released: ₦
+                        {job.milestone1ReleasedNgn.toLocaleString()}
+                      </div>
+                    )}
                   </div>
                   <div className="text-right">
                     <span className="inline-block rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-800">
@@ -232,13 +379,24 @@ export default function WorkshopPortalPage() {
                 </div>
 
                 <div className="mt-3 flex flex-wrap gap-2">
-                  {job.status === "APPROVED_ESCROW_LOCKED" && (
+                  {job.status === "DEPOSIT_ESCROWED_BOOKED" && (
+                    <button
+                      onClick={() => {
+                        setCheckInJobId(job.id);
+                        setCheckInToken(job.jobToken || "");
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl bg-emerald-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-800"
+                    >
+                      <QrCode className="h-3.5 w-3.5" /> Scan QR &amp; Bay Check-In
+                    </button>
+                  )}
+                  {job.status === "BAY_CHECKED_IN" && (
                     <button
                       disabled={loading}
                       onClick={() => handleStartJob(job.id)}
                       className="rounded-xl bg-emerald-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-800"
                     >
-                      Check-In Vehicle &amp; Start Conversion
+                      Start CNG Kit Installation
                     </button>
                   )}
                   {job.status === "IN_CONVERSION" && (
@@ -257,7 +415,7 @@ export default function WorkshopPortalPage() {
                       }}
                       className="rounded-xl bg-amber-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-amber-700"
                     >
-                      Open Completion &amp; Verification Gate
+                      Open Completion Gate (Final Balance)
                     </button>
                   )}
                 </div>
@@ -265,7 +423,6 @@ export default function WorkshopPortalPage() {
             ))}
           </div>
 
-          {/* Completion & Verification Gate */}
           <div className="lg:col-span-5">
             <form
               onSubmit={handleCompleteGate}
@@ -273,7 +430,7 @@ export default function WorkshopPortalPage() {
             >
               <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
                 <CheckCircle2 className="h-4 w-4 text-emerald-700" />
-                Completion &amp; Verification Gate
+                Completion &amp; Final Balance Gate
               </h3>
               <p className="mt-1 text-xs text-slate-500">
                 {selectedJob
@@ -310,7 +467,6 @@ export default function WorkshopPortalPage() {
                   </label>
                   <input
                     required
-                    placeholder="Must match registered VIN"
                     value={gate.verifiedVin}
                     onChange={(e) => setGate({ ...gate, verifiedVin: e.target.value })}
                     className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-mono"
@@ -322,7 +478,6 @@ export default function WorkshopPortalPage() {
                   </label>
                   <input
                     required
-                    placeholder="e.g. SON-KIT-BRC-2026-002"
                     value={gate.kitSerialNumber}
                     onChange={(e) => setGate({ ...gate, kitSerialNumber: e.target.value })}
                     className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-mono"
@@ -334,7 +489,6 @@ export default function WorkshopPortalPage() {
                   </label>
                   <input
                     required
-                    placeholder="e.g. SON-CYL-FAB-2026-102"
                     value={gate.cylinderSerialNumber}
                     onChange={(e) =>
                       setGate({ ...gate, cylinderSerialNumber: e.target.value })
